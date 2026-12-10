@@ -206,13 +206,13 @@ def test_locate_old_folders(tmp_path):
 def test_tests_in_order(tmp_path):
     tests = tmp_path / "tests"
     tests.mkdir()
-    for name in ("10", "2", "1", "my", "edge"):
+    for name in ("10", "2", "1", "my", "edge", "stress-17", "stress-5"):
         (tests / f"{name}.in").write_text("in\n")
         if name != "edge":
             (tests / f"{name}.ans").write_text("ans\n")
     (tests / "notes.txt").write_text("")
     found = tests_of(tmp_path)
-    assert [t.name for t in found] == ["1", "2", "10", "edge", "my"]
+    assert [t.name for t in found] == ["1", "2", "10", "edge", "my", "stress-5", "stress-17"]
     assert found[3].answer is None and found[0].answer == tests / "1.ans"
 
 

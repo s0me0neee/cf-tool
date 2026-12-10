@@ -38,6 +38,7 @@ DEFAULT_TIMEOUT = 10.0  # seconds a test may run when the time limit is unknown
 CHECKER_TIMEOUT = 60.0  # seconds
 RESULTS_KEPT = 200  # code versions whose results are remembered
 DIFFERS = "differs"  # a verdict: unlike the sample's answer, where any right one is accepted
+SLOW = "slow"  # a verdict: the right output, but over the time or memory limit
 
 
 def timeout_for(time_limit: float | None) -> float:
@@ -136,8 +137,23 @@ def same_output(out: str, ans: str, check: Check) -> bool:
     )
 
 
-def _run_checker(checker: Program, test: Test, output: bytes) -> tuple[bool, str]:
-    """The checker's verdict on output: (right, what it said)."""
+def testlib_verdict(result: process.Result, role: str) -> str:
+    """What a testlib checker's or interactor's way of ending says about the
+    output: "" (right), "wrong answer", "the checker failed" (its own bug), ..."""
+    if result.ok:
+        return ""
+    if result.status == process.TIMEOUT:
+        return f"the {role} ran over {result.timeout:g}s"
+    if result.status == process.EXIT and result.code in (1, 2):
+        return "wrong answer" if result.code == 1 else "presentation error"
+    if result.status == process.EXIT and result.code == 3:
+        return f"the {role} failed"
+    return f"the {role}'s {result.reason()}"
+
+
+def run_checker(checker: Program, test: Test, output: bytes) -> tuple[str, str]:
+    """The checker's verdict on output ("" when right; testlib's exit codes)
+    and what it said. A test without an answer gets an empty one."""
     fd, out_name = tempfile.mkstemp(prefix="cf-output-", suffix=".txt")
     try:
         with os.fdopen(fd, "wb") as f:
@@ -154,9 +170,7 @@ def _run_checker(checker: Program, test: Test, output: bytes) -> tuple[bool, str
         except OSError:
             pass
     said = (result.stderr or result.stdout).decode(errors="replace").strip()
-    if result.status == process.TIMEOUT:
-        return False, f"the checker ran over {CHECKER_TIMEOUT:g}s"
-    return result.ok, said
+    return testlib_verdict(result, "checker"), said
 
 
 # ┌──────────────────────────────────────────────────────────┐
@@ -172,12 +186,21 @@ def format_memory(num_bytes: float) -> str:
     return f"{int(num_bytes)} B"
 
 
+def over_limits(result: process.Result, info: ProblemInfo | None) -> tuple[bool, bool]:
+    """Whether the run went over (the time limit, the memory limit)."""
+    time_limit = info.time_limit if info else None
+    memory_limit = info.memory_limit if info else None
+    return (
+        time_limit is not None and result.cpu > time_limit,
+        memory_limit is not None and result.memory > memory_limit * 1024 * 1024,
+    )
+
+
 def _usage(result: process.Result, info: ProblemInfo | None) -> list[tuple[str, str]]:
     """Styled "  0.012s  3.1 MB" for a verdict line, flagged over a limit."""
     time_limit = info.time_limit if info else None
     memory_limit = info.memory_limit if info else None
-    over_time = time_limit is not None and result.cpu > time_limit
-    over_memory = memory_limit is not None and result.memory > memory_limit * 1024 * 1024
+    over_time, over_memory = over_limits(result, info)
     parts = [("  ", ""), (f"{result.cpu:.3f}s", "yellow" if over_time else "dim")]
     if result.memory:
         memory = format_memory(result.memory).rjust(8)  # NOTE: lines up across tests
@@ -210,6 +233,26 @@ def _show_stderr(result: process.Result) -> None:
         _detail(views.program_stderr(message))
 
 
+def _passed(width: int, test: Test, result: process.Result, info, said: str) -> bool | str:
+    """The verdict line of a right output; SLOW when the run was over a limit
+    (the judge would stop it there), else True."""
+    note = [(f"  {said.splitlines()[0]}", "dim")] if said else []
+    slow = any(over_limits(result, info))
+    mark = ("!", "yellow") if slow else ("✓", "green")
+    _verdict(width, *mark, test, *_usage(result, info), *note)
+    _show_stderr(result)
+    return SLOW if slow else True
+
+
+def _keep_answer(test: Test, output: str) -> None:
+    """--accept: the output becomes the test's answer."""
+    answer = test.input.with_suffix(".ans")
+    if test.input.name.startswith("in") and test.input.suffix == ".txt":
+        answer = test.input.with_name(f"ans{test.name}.txt")  # NOTE: cf-tool 0.3's names
+    answer.write_text(output, encoding="utf-8", newline="")
+    ui.green(f"Kept the output as the answer: {answer.name}")
+
+
 def _show_failure(result: process.Result) -> None:
     """What a program printed before it failed: its output and its stderr."""
     output = result.stdout.decode(errors="replace")
@@ -233,7 +276,8 @@ def run_test(
     width: int = 0,
 ) -> bool | str | None:
     """Run one test and print its verdict; returns whether it passed, None
-    when it has no answer to pass, DIFFERS when it may well be right:
+    when it has no answer to pass (and no checker), SLOW when it passed over
+    a limit, DIFFERS when it may well be right:
     - output that counts as the answer: passed, with time and memory
     - running past its timeout: time limit exceeded
     - printing past the output limit: output limit exceeded
@@ -275,37 +319,37 @@ def run_test(
         _show_failure(result)
         return False
     output = result.stdout.decode(errors="replace")
-    if test.answer is None:
+    if test.answer is None and check.checker is None:
         _verdict(width, "•", "cyan", test, *usage, ("  no answer to compare with", "dim"))
         _detail(views.program_output(output))
         _show_stderr(result)
         if accept:
-            answer = test.input.with_suffix(".ans")
-            if test.input.name.startswith("in") and test.input.suffix == ".txt":
-                answer = test.input.with_name(f"ans{test.name}.txt")  # NOTE: cf-tool 0.3's names
-            answer.write_text(output, encoding="utf-8", newline="")
-            ui.green(f"Kept the output as the answer: {answer.name}")
+            _keep_answer(test, output)
         return None
-    answer_text = test.answer.read_text(encoding="utf-8", errors="replace")
+    answer_text = test.answer.read_text(encoding="utf-8", errors="replace") if test.answer else ""
     if check.checker is not None:
-        passed, said = _run_checker(check.checker, test, result.stdout)
+        # NOTE: also without an answer: a checker may judge the output alone
+        verdict, said = run_checker(check.checker, test, result.stdout)
     else:
-        passed, said = same_output(output, answer_text, check), ""
-    if passed:
-        note = [(f"  {said.splitlines()[0]}", "dim")] if said else []
-        _verdict(width, "✓", "green", test, *usage, *note)
-        _show_stderr(result)
-        return True
+        verdict, said = "" if same_output(output, answer_text, check) else "wrong answer", ""
+    if not verdict:
+        passed = _passed(width, test, result, info, said)
+        if accept and test.answer is None:
+            _keep_answer(test, output)
+        return passed
     differs = check.any_answer and check.checker is None
     if differs:
         _verdict(
             width, "?", "yellow", test, *usage, ("  differs from the sample's answer", "yellow")
         )
     else:
-        _verdict(width, "✗", "red", test, *usage, ("  wrong answer", "red"))
+        _verdict(width, "✗", "red", test, *usage, (f"  {verdict}", "red"))
     if said:
         _detail_line("checker: ", said)
     _show_stderr(result)
+    if test.answer is None:
+        _detail(views.program_output(output))
+        return False
     sample_input = test.input.read_text(encoding="utf-8", errors="replace")
     cases = info.sample_cases(test.name) if info else None
     if check.strict or check.checker is not None:
@@ -326,9 +370,6 @@ def run_test(
     return DIFFERS if differs else False
 
 
-INTERACTOR_VERDICTS = {1: "wrong answer", 2: "presentation error", 3: "the interactor failed"}
-
-
 def run_interactive(
     program: Program,
     interactor: Program,
@@ -336,9 +377,9 @@ def run_interactive(
     *,
     info: ProblemInfo | None = None,
     width: int = 0,
-) -> bool:
+) -> bool | str:
     """Run one test of an interactive problem against the interactor and
-    print the verdict; returns whether it passed. The interactor gets the
+    print the verdict; returns whether it passed (SLOW: over a limit). The interactor gets the
     test's input and answer files, and its exit code is the verdict."""
     timeout = timeout_for(info.time_limit if info else None)
     fd, out_name = tempfile.mkstemp(prefix="cf-interactor-", suffix=".txt")
@@ -376,7 +417,7 @@ def run_interactive(
         _show_stderr(solution)
         return False
     if not judge.ok:  # NOTE: its verdict comes first: it may be why the solution failed
-        verdict = INTERACTOR_VERDICTS.get(judge.code or 0, f"the interactor's {judge.reason()}")
+        verdict = testlib_verdict(judge, "interactor")
         _verdict(width, "✗", "red", test, *usage, (f"  {verdict}", "red"))
         if said:
             _detail_line("interactor: ", said)
@@ -398,10 +439,7 @@ def run_interactive(
         )
         _show_failure(solution)
         return False
-    note = [(f"  {said.splitlines()[0]}", "dim")] if said else []
-    _verdict(width, "✓", "green", test, *usage, *note)
-    _show_stderr(solution)
-    return True
+    return _passed(width, test, solution, info, said)
 
 
 @dataclass
@@ -410,6 +448,7 @@ class Summary:
     failed: list[str]
     ran: list[str]  # tests without an answer
     differs: list[str] = field(default_factory=list)  # unlike the answer, maybe right
+    slow: list[str] = field(default_factory=list)  # right, but over the time or memory limit
 
 
 def run_tests(
@@ -422,7 +461,8 @@ def run_tests(
     interactor: Program | None = None,
 ) -> Summary:
     """Run the tests one by one, then print how many passed; returns which
-    passed, which didn't, and which differ where any right answer goes."""
+    passed, which didn't, which differ where any right answer goes, and
+    which passed over a limit."""
     summary = Summary([], [], [])
     if check.describe():
         ui.line((check.describe(), "dim"))
@@ -445,17 +485,21 @@ def run_tests(
             False: summary.failed,
             None: summary.ran,
             DIFFERS: summary.differs,
+            SLOW: summary.slow,
         }
         verdicts[verdict].append(test.name)
-    judged = len(summary.passed) + len(summary.failed) + len(summary.differs)
+    passed = len(summary.passed) + len(summary.slow)
+    judged = passed + len(summary.failed) + len(summary.differs)
     if judged:
         if summary.failed or summary.differs:
-            text = f"{len(summary.passed)} of {judged} passed"
+            text = f"{passed} of {judged} passed"
         else:
             text = f"All {judged} passed"
         parts = [(text, "bold")]
         if summary.failed:
             parts.append((f" · failed: {_names(summary.failed)}", "red"))
+        if summary.slow:
+            parts.append((f" · over the limits: {_names(summary.slow)}", "yellow"))
         if summary.differs:
             # NOTE: not wrong for sure: any right answer is accepted
             parts.append(
@@ -465,8 +509,10 @@ def run_tests(
             parts.append((f" · no answer: {_names(summary.ran)}", "dim"))
         if summary.failed:
             mark = ("✗ ", "red bold")
+        elif summary.differs:
+            mark = ("? ", "yellow bold")
         else:
-            mark = ("? ", "yellow bold") if summary.differs else ("✓ ", "green bold")
+            mark = ("! ", "yellow bold") if summary.slow else ("✓ ", "green bold")
         ui.console.print()
         ui.line(mark, *parts)
     return summary
@@ -505,6 +551,7 @@ def remember(source: Path, summary: Summary) -> None:
         "failed": summary.failed,
         "passed": summary.passed,
         "differs": summary.differs,
+        "slow": summary.slow,
         "when": time.time(),
     }
     kept = dict(list(results.items())[-RESULTS_KEPT:])
@@ -517,10 +564,19 @@ def remember(source: Path, summary: Summary) -> None:
 def failed_tests(source: Path) -> list[str]:
     """The tests this exact code failed when last tested; [] when it passed
     them or wasn't tested."""
+    return _remembered(source, "failed")
+
+
+def slow_tests(source: Path) -> list[str]:
+    """The tests this exact code passed over the time or memory limit when last tested."""
+    return _remembered(source, "slow")
+
+
+def _remembered(source: Path, kind: str) -> list[str]:
     try:
         results = json.loads((paths.STATE_DIR / "results.json").read_text(encoding="utf-8"))
         entry = results.get(_code_key(source)) or {}
-        return [str(name) for name in entry.get("failed", [])]
+        return [str(name) for name in entry.get(kind, [])]
     except (OSError, ValueError, AttributeError):
         return []
 

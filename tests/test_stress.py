@@ -10,7 +10,7 @@ from cf_tool.errors import CFError
 from cf_tool.judge import Check
 from cf_tool.languages import Setup
 from cf_tool.stress import stress
-from cf_tool.workspace import tests_of
+from cf_tool.workspace import ProblemInfo, tests_of
 
 GENERATOR = "import random, sys\nrandom.seed(int(sys.argv[1]))\nprint(random.randint(1, 20))\n"
 BRUTE = "n = int(input())\nprint(sum(range(1, n + 1)))\n"
@@ -100,3 +100,24 @@ def test_with_a_checker(tmp_path, capsys):
     found = stress(tmp_path, *programs(tmp_path, solution, generator, brute), tests=5, check=check)
     assert found is None and "All 5 tests passed" in capsys.readouterr().out
     assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith(".")) == []
+
+
+def test_a_checker_that_fails_itself_is_named(tmp_path, capsys):
+    (tmp_path / "checker.py").write_text("import sys\nsys.exit(3)\n")
+    check = Check(checker=python(tmp_path / "checker.py"))
+    found = stress(tmp_path, *programs(tmp_path, RIGHT), tests=1, check=check)
+    assert found is not None and "The checker failed on the test from seed 1" in (
+        capsys.readouterr().out
+    )
+
+
+def test_runs_over_the_limits_are_named(tmp_path, capsys):
+    solution = (
+        "import time\nt = time.process_time()\n"
+        "while time.process_time() - t < 0.05: pass\n" + RIGHT
+    )
+    info = ProblemInfo(time_limit=0.01)
+    found = stress(tmp_path, *programs(tmp_path, solution), tests=2, info=info)
+    out = " ".join(capsys.readouterr().out.split())
+    assert found is None and "All 2 tests passed" in out
+    assert "but 2 ran over the time or memory limit (seeds 1 2)" in out

@@ -185,9 +185,12 @@ def test_limits_are_flagged(tmp_path, capsys):
         "import time\nt = time.process_time()\nwhile time.process_time() - t < 0.3: pass\nprint(1)",
     )
     info = ProblemInfo(time_limit=0.1, memory_limit=1)
-    run_tests(program, samples(tmp_path, ("\n", "1\n")), info=info)
+    summary = run_tests(program, samples(tmp_path, ("\n", "1\n")), info=info)
     out = capsys.readouterr().out
     assert "over the 0.1s limit" in out and "over the 1 MB limit" in out
+    # NOTE: right, but the judge would have stopped it: not counted as a plain pass
+    assert summary.slow == ["1"] and summary.passed == [] and summary.failed == []
+    assert "! All 1 passed · over the limits: 1" in out
 
 
 def test_brackets_stay_literal(tmp_path, capsys):
@@ -241,6 +244,39 @@ def test_a_checker(tmp_path, capsys):
     assert summary.passed == ["1"] and summary.failed == ["2"]
     assert "Judging with checker.py" in out and "ok 3 numbers" in out
     assert "checker: wrong answer: not a permutation" in out
+
+
+@pytest.mark.parametrize(
+    "code,verdict",
+    [(1, "wrong answer"), (2, "presentation error"), (3, "the checker failed")],
+)
+def test_a_checkers_exit_code_is_its_verdict(tmp_path, capsys, code, verdict):
+    checker = python(tmp_path, f"import sys; sys.exit({code})", "checker.py")
+    program = python(tmp_path, "print(1)")
+    summary = run_tests(
+        program, samples(tmp_path, ("\n", "1\n")), check=check_for(None, checker=checker)
+    )
+    out = capsys.readouterr().out
+    assert summary.failed == ["1"] and f"  {verdict}" in out
+
+
+def test_a_checker_judges_a_test_without_an_answer(tmp_path, capsys):
+    checker = python(
+        tmp_path,
+        """
+        import sys
+        inp, out, ans = (open(p).read() for p in sys.argv[1:])
+        sys.exit(0 if int(out) == 2 * int(inp) else 'wrong answer: not doubled')
+        """,
+        "checker.py",
+    )
+    program = python(tmp_path, "n = int(input()); print(n * 2 if n < 10 else n)")
+    add_test(tmp_path, "3\n", "")
+    add_test(tmp_path, "30\n", "")
+    summary = run_tests(program, tests_of(tmp_path), check=check_for(None, checker=checker))
+    out = capsys.readouterr().out
+    assert summary.passed == ["1"] and summary.failed == ["2"] and summary.ran == []
+    assert "checker: wrong answer: not doubled" in out
 
 
 def test_tests_without_an_answer(tmp_path, capsys):
@@ -324,7 +360,9 @@ def test_results_are_remembered_by_the_code(tmp_path):
     source.write_text("print(1)\n")
     assert judge.failed_tests(source) == []
     judge.remember(source, judge.Summary(passed=["1"], failed=["2"], ran=[]))
-    assert judge.failed_tests(source) == ["2"]
+    assert judge.failed_tests(source) == ["2"] and judge.slow_tests(source) == []
+    judge.remember(source, judge.Summary(passed=[], failed=[], ran=[], slow=["3"]))
+    assert judge.failed_tests(source) == [] and judge.slow_tests(source) == ["3"]
     source.write_text("print(2)\n")  # NOTE: different code, no record
     assert judge.failed_tests(source) == []
 

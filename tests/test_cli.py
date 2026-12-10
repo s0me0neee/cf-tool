@@ -357,6 +357,23 @@ def test_watch_compares_with_an_answer_it_accepted(contest, monkeypatch):
     assert (folder / "tests" / "1.ans").read_text() == "4\n"
 
 
+def test_watch_picks_up_a_test_added_meanwhile(contest, monkeypatch):
+    folder = contest["work"] / "2050" / "a"
+    watched = []
+
+    def watch(files, run_once):
+        run_once()
+        workspace.add_test(folder, "7\n", "14\n", name="new")
+        watched.append(sorted(f.name for f in files()))
+        run_once()
+
+    monkeypatch.setattr("cf_tool.cli.testing.judge.watch", watch)
+    monkeypatch.chdir(folder)
+    result = run("test", "-w")
+    assert "new.in" in watched[0] and "new.ans" in watched[0]
+    assert "All 2 passed" in result.output and "All 3 passed" in result.output
+
+
 def test_stress_with_named_programs(contest, monkeypatch):
     folder = contest["work"] / "2050" / "a"
     (folder / "mygen.py").write_text("import sys\nprint(sys.argv[1])\n")
@@ -635,6 +652,21 @@ def test_submit_warns_about_code_that_failed(fake_submit, monkeypatch):
     result = run("submit", "546D")
     assert result.exit_code == 1 and "Not submitted" in result.output
     assert "This code failed the test 2 in cf test" in fake_submit["questions"][0][0]
+
+
+def test_submit_mentions_code_that_ran_over_a_limit(fake_submit):
+    from cf_tool import judge
+
+    make_code(fake_submit["dir"], "546D.py")
+    judge.remember(fake_submit["dir"] / "546D.py", judge.Summary([], [], [], slow=["3"]))
+    assert run("submit", "546D").exit_code == 0  # NOTE: yes by default: may be this machine
+    assert fake_submit["questions"] == [
+        (
+            "This code ran over the time or memory limit on the test 3 in cf test. "
+            "Submit it anyway?",
+            True,
+        )
+    ]
 
 
 def test_login_reads_a_piped_password_quietly(home):

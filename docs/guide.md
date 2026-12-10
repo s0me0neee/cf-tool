@@ -47,24 +47,27 @@ accepts any right answer ("print any of them"), an output unlike the sample's is
 - Your own tests go in `tests/` as `<name>.in` with `<name>.ans`. `cf test --add` asks for
   the input and the answer. A test without an `.ans` file is just run, and its output shown;
   `--accept` keeps that output as its answer.
-- `cf test -w` tests again each time you save the code or a test.
+- `cf test -w` tests again each time you save the code or a test, and picks up tests
+  added or removed meanwhile.
 - What your code writes to stderr (debug prints, a crash's message) is shown under each
   test's verdict, its last 30 lines; Codeforces ignores stderr, so it never fails a test.
-- A test that runs a few times past the time limit is stopped; a run over the time or
-  memory limit is flagged.
+- A test that runs a few times past the time limit is stopped. A right output over the
+  time or memory limit is marked `!`; `cf submit` mentions it before sending that code.
 - `-e 1e-9` and `-i` accept an error or any letter case yourself, `--strict` compares
   trimmed lines, and `--exact` ignores what the statement allows.
 - A checker decides by itself: `checker.cpp` (any language, or `check_a.py` and the like)
   in the problem's folder, or `--checker FILE` (or a command: `--checker "python3 chk.py"`).
-  It runs as `checker input output answer` and exits with 0 when the output is right, like
-  a testlib checker.
+  It runs as `checker input output answer` and its exit code is the verdict, as with
+  testlib: 0 right, 1 wrong answer, 2 presentation error, 3 the checker itself failed. It
+  judges tests without an `.ans` file too, given an empty answer.
 
 **Stress testing.** Put a generator `gen.py` and a brute force `brute.cpp` (any languages;
 `gen2.py` or `brute_c.cpp` do too) in the problem's folder and run `cf stress`. The
 generator prints one test for the seed it gets as its argument. The brute force's output is
 that test's answer. The first test your solution fails is saved as `tests/stress-<seed>`,
 so `cf test` keeps checking it. Each `cf stress` first checks those saved answers against
-the brute force as it is now, and says which it updated.
+the brute force as it is now, and says which it updated. Right runs over the time or memory
+limit don't stop it; their seeds are named at the end.
 
 **Interactive problems.** `cf test` runs your solution against an interactor:
 `interactor.cpp` (any language) in the problem's folder, or `--interactor FILE`. It runs as
@@ -74,7 +77,7 @@ output, and its exit code is the verdict (0 accepted, 1 wrong answer), as with t
 ## Submitting
 
 `cf submit` sends the code of the problem you're in and shows the verdict as it comes; it
-asks first when that code failed its tests. The form is sent only once: if the answer is
+asks first when that code failed its tests (or ran over a limit). The form is sent only once: if the answer is
 lost, cf looks for the submission among yours instead of sending it again.
 
 Once a contest is over, Codeforces shows your submission's failed test, and `cf submit`

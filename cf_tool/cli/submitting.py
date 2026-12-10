@@ -145,11 +145,15 @@ def submit(args: tuple[str, ...], file_arg: str | None, language: str) -> None:
         path = (search / name).resolve()
         filename = str(Path(name)) if search == cwd else _relative(path, cwd)
     target = _submit_target(target, filename, specs, file_given=bool(file_arg))
-    failed = judge.failed_tests(path)
-    if failed and ui.interactive():
-        tests = ", ".join(failed[:3]) + (" ..." if len(failed) > 3 else "")
+    failed, slow = judge.failed_tests(path), judge.slow_tests(path)
+    if (failed or slow) and ui.interactive():
+        names = failed or slow
+        tests = ", ".join(names[:3]) + (" ..." if len(names) > 3 else "")
+        what = "failed" if failed else "ran over the time or memory limit on"
+        # NOTE: over a limit here may be a slower machine than the judge's: yes by default
         if not ui.confirm(
-            f"This code failed the test {tests} in cf test. Submit it anyway?", default=False
+            f"This code {what} the test {tests} in cf test. Submit it anyway?",
+            default=not failed,
         ):
             raise CFError("Not submitted")
     c = client()

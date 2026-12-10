@@ -195,8 +195,12 @@ def test(
     if unknown:
         listed = ", ".join(t.name for t in found)
         raise CFError(f"No test {', '.join(unknown)} here (there are {listed})")
-    tests = [t for t in found if t.name in names] if names else found
-    chosen = {t.name for t in tests}
+    chosen = set(names)
+
+    def tests_now() -> list[workspace.Test]:
+        """The tests to run, read again each time: --accept gives answers, and
+        while watching, tests come (cf stress, a new file) and go."""
+        return [t for t in workspace.tests_of(folder) if not chosen or t.name in chosen]
 
     interactor_program = None
     spec = interactor or str(helper(folder, "interactor") or "")
@@ -238,11 +242,13 @@ def test(
             exact=exact,
             checker=check_program,
         )
-        current = [
-            t for t in workspace.tests_of(folder) if t.name in chosen
-        ]  # NOTE: read again: --accept may have given answers
         summary = judge.run_tests(
-            solution, current, info=info, check=check, accept=accept, interactor=interactor_program
+            solution,
+            tests_now(),
+            info=info,
+            check=check,
+            accept=accept,
+            interactor=interactor_program,
         )
         judge.remember(path, summary)
         stressed = [name for name in summary.failed if name.startswith("stress-")]
@@ -260,6 +266,7 @@ def test(
         return
 
     def watched() -> list[Path]:
+        tests = tests_now()
         files = [path, *(t.input for t in tests), *(t.answer for t in tests if t.answer)]
         for extra in (interactor_program, check_program):
             if extra is not None:
@@ -345,7 +352,7 @@ def stress(
         tests=tests,
         seed=seed,
         check=check,
-        time_limit=info.time_limit if info else None,
+        info=info,
     )
     if failed is not None:
         sys.exit(1)

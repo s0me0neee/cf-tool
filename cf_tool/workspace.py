@@ -434,7 +434,11 @@ class Test:
 
 
 def _test_order(name: str) -> tuple:
-    return (0, int(name), "") if name.isdigit() else (1, 0, name)
+    """Numbers first, then names with their numbers in order (stress-5 before stress-17)."""
+    if name.isdigit():
+        return (0, int(name), ())
+    parts = re.split(r"(\d+)", name)
+    return (1, 0, tuple((0, int(p), "") if p.isdigit() else (1, 0, p) for p in parts))
 
 
 _OLD_INPUT_RE = re.compile(r"^in(\d+)\.txt$")

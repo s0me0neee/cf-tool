@@ -32,6 +32,7 @@ class FakeClient:
         self.session = Session(home / "session", handle="tourist")
         self.problems: dict[str, list[FetchedProblem]] = {}
         self.submitted: list[tuple[str, str, str]] = []
+        self.sources: list[str] = []  # NOTE: the code sent, in the same order
         self.logged_in = True
         self.watched: list[tuple] = []
         # what Codeforces says of the next submission, and shows of its tests
@@ -56,9 +57,12 @@ class FakeClient:
                 "91": "GNU G++23 14.2 (64 bit, msys2)",
                 "70": "PyPy 3.10 (7.3.15, 64bit)",
                 "31": "Python 3.13.2",
+                "34": "JavaScript V8 4.8.0",
+                "55": "Node.js 15.8.0 (64bit)",
             }
         )
         self.submitted.append((filename, target.label, lang_id))
+        self.sources.append(source)
         return self.verdict
 
     def details(self, target, submission_id):
@@ -667,6 +671,34 @@ def test_submit_mentions_code_that_ran_over_a_limit(fake_submit):
             True,
         )
     ]
+
+
+def test_typescript_is_submitted_as_the_javascript_it_builds_to(fake_submit, home):
+    # NOTE: a stand-in for tsc that marks what it makes, so the sent code tells which it was
+    compiler = fake_submit["dir"] / "fake_tsc.py"
+    compiler.write_text(
+        "import sys\nsrc, out = sys.argv[1:]\n"
+        "open(out, 'w').write('// built\\n' + open(src).read())\n"
+    )
+    settings_file(
+        f"[ts]\ncompiler = '{sys.executable}'\n"
+        f"build = '{sys.executable} {compiler} {{src}} {{dir}}/{{name}}.js'\n"
+        "run = 'node {dir}/{name}.js'\n"
+    )
+    (fake_submit["dir"] / "546D.ts").write_text("console.log(1);\n")
+    result = run("submit", "546D", "546D.ts")
+    assert result.exit_code == 0, result.output
+    assert fake_submit["submitted"] == [("546D.ts", "546D", "55")]  # NOTE: Node.js, not V8
+    assert home["client"].sources == ["// built\nconsole.log(1);\n"]
+    assert "Submitting 546D.js, what" in result.output
+
+
+def test_javascript_is_submitted_as_it_is(fake_submit, home):
+    (fake_submit["dir"] / "546D.js").write_text("console.log(1);\n")
+    result = run("submit", "546D", "546D.js")
+    assert result.exit_code == 0, result.output
+    assert fake_submit["submitted"] == [("546D.js", "546D", "55")]
+    assert home["client"].sources == ["console.log(1);\n"]
 
 
 def test_login_reads_a_piped_password_quietly(home):

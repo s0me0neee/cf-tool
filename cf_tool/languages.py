@@ -1,13 +1,14 @@
 """Languages: how each one is built and run here, and what it is submitted as.
 
-A language is named by its file extension (cpp, py, ...). cf-tool knows seven,
+A language is named by its file extension (cpp, py, ...). cf-tool knows nine,
 and config.toml can change any part of one, or add one:
 - the compiler or interpreter: found on this machine, best first, unless set
 - the build and run commands: made for it, unless set in full
 - the Codeforces language: the setting, else the newest of its family
 - the starter code for new problems: the setting, else a built-in one
 C++ is compiled with the -std of the Codeforces language it is submitted as,
-so code that compiles here compiles there too.
+so code that compiles here compiles there too. TypeScript, which Codeforces
+doesn't have, is submitted as the JavaScript tsc makes of it.
 """
 
 from __future__ import annotations
@@ -312,15 +313,35 @@ def _accepts_std(program: str, std: str) -> bool:
     return done.returncode == 0
 
 
+def _takes_option(program: str, option: str) -> bool:
+    """Whether program knows a command-line option; asked once per version
+    (as `program option --version`)."""
+    where = shutil.which(program)
+    banner = _cached_version(program, "--version") if where else ""
+    if not where or not banner:
+        return False
+    key = f"option|{banner}|{option}"
+    cache = _tool_cache()
+    if key in cache:
+        return cache[key] == "yes"
+    if not _succeeds([where, option, "--version"]):
+        _remember(key, "no")
+        return False
+    _remember(key, "yes")
+    return True
+
+
 @dataclass
 class Machine:
     """What detection looks at: commands on PATH, their version text, the OS,
-    and which -std a C++ compiler takes (None: judged by its version)."""
+    which -std a C++ compiler takes (None: judged by its version), and which
+    options a tool knows (None: not asked, taken as unknown)."""
 
     which: Callable[[str], "str | None"] = shutil.which
     version: Callable[[str, str], str] = _cached_version
     platform: str = sys.platform
     accepts: "Callable[[str, str], bool] | None" = _accepts_std
+    takes: "Callable[[str, str], bool] | None" = _takes_option
 
 
 def _numbers(text: str) -> tuple[int, ...]:
@@ -416,6 +437,24 @@ def _detect_go(machine: Machine) -> list[Tool]:
     return [Tool("go", f"Go {match.group(1)} (go)", banner, "go", _numbers(match.group(1)))]
 
 
+def _detect_node(machine: Machine) -> list[Tool]:
+    banner = machine.version("node", "--version") if machine.which("node") else ""
+    match = re.match(r"v(\d+)", banner)
+    if not match:
+        return []
+    return [Tool("node", f"Node.js {match.group(1)} (node)", banner, "node", _numbers(banner))]
+
+
+def _detect_typescript(machine: Machine) -> list[Tool]:
+    if not (machine.which("tsc") and _detect_node(machine)):
+        return []  # NOTE: what tsc makes runs on Node.js
+    banner = machine.version("tsc", "--version")
+    match = re.search(r"Version (\d+\.\d+)", banner)
+    if not match:
+        return []
+    return [Tool("tsc", f"TypeScript {match.group(1)} (tsc)", banner, "tsc", _numbers(banner))]
+
+
 # ┌──────────────────────────────────────────────────────────┐
 # │                  Build and run commands                  │
 # └──────────────────────────────────────────────────────────┘
@@ -430,6 +469,7 @@ class Context:
     flags: tuple[str, ...] = ()  # the user's extra flags
     source: Path | None = None  # the code file, when there is one (Java's class name)
     accepts: "Callable[[str, str], bool] | None" = None  # see Machine.accepts
+    takes: "Callable[[str, str], bool] | None" = None  # see Machine.takes
 
 
 # (build command, or None when nothing is built; run command). Words may hold
@@ -549,6 +589,20 @@ def _kotlin_commands(tool: Tool, ctx: Context) -> Commands:
     return build, ["java", "-jar", "{dir}/{name}.jar"]
 
 
+def _node_commands(tool: Tool, ctx: Context) -> Commands:
+    return None, [tool.program, *ctx.flags, "{src}"]
+
+
+def _typescript_commands(tool: Tool, ctx: Context) -> Commands:
+    """tsc into the build folder, as CommonJS for the Node.js Codeforces has
+    (15: ES2020); a tsconfig.json around is left alone, the file built by itself."""
+    build = [tool.program]
+    if ctx.takes is not None and ctx.takes(tool.program, "--ignoreConfig"):
+        build.append("--ignoreConfig")  # NOTE: tsc 6+ refuses a file beside a tsconfig.json
+    build += ["--target", "es2020", "--module", "commonjs", *ctx.flags, "--outDir", "{dir}"]
+    return [*build, "{src}"], ["node", "{dir}/{name}.js"]
+
+
 def _rust_commands(tool: Tool, ctx: Context) -> Commands:
     match = re.search(r"\((20\d\d)\)", ctx.submit_name)
     edition = match.group(1) if match else "2021"
@@ -582,6 +636,12 @@ class Language:
     exclude: str = ""  # a pattern of Codeforces languages never to pick
     install: Mapping[str, str] = field(default_factory=dict)  # platform -> how to get a tool
     big_stack: bool = False  # runs with Codeforces' stack (see process.py)
+    submit_as: str = ""  # the family it is submitted as, when not its own (ts: js)
+    submits: str = ""  # the built file submitted instead of the code ("{dir}/{name}.js")
+
+    @property
+    def family_key(self) -> str:
+        return self.submit_as or self.key
 
     def install_hint(self, platform: str = sys.platform) -> str:
         """How to install this language's tools on platform."""
@@ -693,6 +753,39 @@ func main() {
 }
 """
 
+JAVASCRIPT_STARTER = """\
+// {{name}}
+// {{url}}
+const tokens = require("fs").readFileSync(0, "utf8").split(/\\s+/).filter(Boolean);
+let pos = 0;
+const next = () => tokens[pos++];
+const out = []; // NOTE: printed at once: a console.log per line is slow
+
+function main() {}
+
+main();
+if (out.length) console.log(out.join("\\n"));
+"""
+
+TYPESCRIPT_STARTER = """\
+// {{name}}
+// {{url}}
+declare function require(name: string): any; // NOTE: no @types/node needed
+
+const tokens: string[] = require("fs").readFileSync(0, "utf8").split(/\\s+/).filter(Boolean);
+let pos = 0;
+const next = (): string => tokens[pos++];
+const out: string[] = []; // NOTE: printed at once: a console.log per line is slow
+
+function main(): void {}
+
+main();
+if (out.length) console.log(out.join("\\n"));
+"""
+
+# NOTE: Node.js, never "JavaScript V8" by itself: a bare V8 shell has no require
+_NODE_PREFER = (r"Node\.js.*64", r"Node\.js")
+
 LANGUAGES: dict[str, Language] = {
     language.key: language
     for language in (
@@ -785,6 +878,33 @@ LANGUAGES: dict[str, Language] = {
             prefer=(r"Go \d",),
             install={"darwin": "brew install go", "any": "install Go from go.dev/dl"},
         ),
+        Language(
+            "js",
+            "JavaScript",
+            ("js",),
+            _detect_node,
+            _node_commands,
+            JAVASCRIPT_STARTER,
+            prefer=_NODE_PREFER,
+            exclude=r"V8",
+            install={"darwin": "brew install node", "any": "install Node.js from nodejs.org"},
+        ),
+        Language(
+            "ts",
+            "TypeScript",
+            ("ts",),
+            _detect_typescript,
+            _typescript_commands,
+            TYPESCRIPT_STARTER,
+            prefer=_NODE_PREFER,
+            exclude=r"V8",
+            install={
+                "darwin": "brew install node typescript",
+                "any": "install Node.js (nodejs.org), then npm install -g typescript",
+            },
+            submit_as="js",
+            submits="{dir}/{name}.js",
+        ),
     )
 }
 
@@ -834,10 +954,11 @@ def family(key: str, offered: Mapping[str, str]) -> list[tuple[str, str]]:
     language = LANGUAGES.get(key)
     prefer = language.prefer if language else ()
     exclude = language.exclude if language else ""
+    family_key = language.family_key if language else key
     members = [
         (lid, name)
         for lid, name in offered.items()
-        if ext_of(name) == key and not (exclude and re.search(exclude, name))
+        if ext_of(name) == family_key and not (exclude and re.search(exclude, name))
     ]
 
     def rank(item: tuple[str, str]):
@@ -865,7 +986,8 @@ def choose_submit(key: str, spec: str, offered: Mapping[str, str]) -> tuple[str,
     if not spec:
         return options[0] if options else None
     custom = key not in LANGUAGES  # NOTE: from config.toml: its family is unknown
-    if spec.isdigit() and spec in offered and (custom or ext_of(offered[spec]) == key):
+    family_key = key if custom else LANGUAGES[key].family_key
+    if spec.isdigit() and spec in offered and (custom or ext_of(offered[spec]) == family_key):
         return spec, offered[spec]
     wanted = _normal(spec)
     matches = [item for item in options if wanted in _normal(item[1])]
@@ -873,7 +995,7 @@ def choose_submit(key: str, spec: str, offered: Mapping[str, str]) -> tuple[str,
         others = [
             item
             for item in offered.items()
-            if (custom or ext_of(item[1]) == key) and wanted in _normal(item[1])
+            if (custom or ext_of(item[1]) == family_key) and wanted in _normal(item[1])
         ]
         matches = sorted(others, key=lambda item: newest_first_key(item[1]))
     return matches[0] if matches else None
@@ -897,6 +1019,7 @@ class Setup:
     submit: tuple[str, str] | None = None  # the (id, name) it is submitted as, when known
     big_stack: bool = False  # run with Codeforces' stack
     copy_as: str = ""  # the name {copy} gives the code in the build folder ("": its own)
+    submits: str = ""  # the built file submitted instead of the code ("": the code)
 
 
 def setup(
@@ -950,7 +1073,7 @@ def setup(
         tool = tools[0]
         if key == "py" and "pypy" in submit_name.lower():
             tool = next((t for t in tools if t.kind == "pypy"), tool)  # NOTE: test as judged
-    ctx = Context(machine.platform, submit_name, conf.flags, source, machine.accepts)
+    ctx = Context(machine.platform, submit_name, conf.flags, source, machine.accepts, machine.takes)
     build, run = language.commands(tool, ctx)
     if "clang" in tool.kind and key == "cpp" and conf.build is None:
         write_shim()
@@ -969,6 +1092,7 @@ def setup(
         submit=submit,
         big_stack=language.big_stack,
         copy_as=f"{main_class}.java" if main_class else "",
+        submits=language.submits,
     )
 
 

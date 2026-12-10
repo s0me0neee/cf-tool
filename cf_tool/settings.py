@@ -41,7 +41,7 @@ LANGUAGE_KEYS = ("compiler", "flags", "submit", "template", "build", "run")
 DEFAULT_TEXT = """\
 # cf-tool settings. Every line is optional: delete one to get its default back.
 
-# The language `cf get` writes starter code in: cpp, c, py, java, kt, rs or go.
+# The language `cf get` writes starter code in: cpp, c, py, java, kt, rs, go, js or ts.
 {language_line}
 
 # Where `cf get` puts contests (default: the folder you run it in).

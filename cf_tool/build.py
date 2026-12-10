@@ -137,6 +137,12 @@ class Program:
             raise CFError(f"{self.name} isn't built yet")
         return fill(self.setup.run, self._values(self._folder))
 
+    def built_file(self, pattern: str) -> Path:
+        """A file the build made, named with the placeholders ({dir}/{name}.js)."""
+        if self._folder is None:
+            raise CFError(f"{self.name} isn't built yet")
+        return Path(fill([pattern], self._values(self._folder))[0])
+
     def run(self, **options) -> process.Result:
         """Run the built program in its own folder (see process.run for options)."""
         return process.run(

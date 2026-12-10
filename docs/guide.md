@@ -118,6 +118,10 @@ item is the recommended one, already selected, so Enter keeps it; Esc goes back.
   language it is submitted as (or the newest your compiler knows), so code that compiles
   here compiles there.
 - **Submitted as.** Codeforces' languages of that family by name, the newest first.
+  JavaScript goes as Node.js (Codeforces' bare "JavaScript V8" has no `require`, so only
+  when named, `-l v8`). TypeScript, which Codeforces doesn't have, is built with `tsc` and
+  the JavaScript it makes is submitted, as Node.js; its starter code needs no
+  `@types/node`.
 - **Build and run.** The recommended commands are shown; you can add flags of yours (like
   `-DLOCAL`) or write your own, with `{src}` for your code file and `{exe}` for the program
   built from it.

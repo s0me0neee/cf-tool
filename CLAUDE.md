@@ -55,7 +55,7 @@ cf_tool/
 ├── paths.py        # XDG folders (read as paths.X at call time: tests repoint them)
 ├── settings.py     # config.toml via tomlkit (comments survive edits); every key
 │                   #   optional; migrate() turns 0.3's JSON config into it once
-├── languages.py    # the language table (cpp c py java kt rs go) + config.toml's own:
+├── languages.py    # the language table (cpp c py java kt rs go js ts) + config.toml's own:
 │                   #   toolchain detection, build/run commands, -std from the submit
 │                   #   language, the Codeforces language (choose_submit), starter
 │                   #   code (render), Codeforces' language names (ext_of, LANGS)
@@ -159,6 +159,9 @@ cf_tool/
   `tests/fixtures/` holds pages trimmed from the live site (2026-10-12/31).
 - **Language ids**: `languages.LANGS` is only a fallback; the submit form's list is the
   truth (remembered in STATE_DIR/languages.json each time it is read).
+- **TypeScript is submitted as JavaScript**: Codeforces has no TypeScript, so `cf submit`
+  builds a .ts file with tsc and sends the JavaScript it made (`Language.submits`), as
+  Node.js (`submit_as="js"`). JavaScript V8 is never picked by itself: no `require` there.
 - **Language names**: the /my table and API say `C++20 (GCC 13-64)`, the submit menu
   `GNU G++20 ...`, old data `GNU C++17`; `languages.ext_of` must map all of them.
 

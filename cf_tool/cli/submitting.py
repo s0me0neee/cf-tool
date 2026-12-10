@@ -9,11 +9,13 @@ import click
 
 from cf_tool import judge, languages, ui, views, workspace
 from cf_tool.cli.common import (
+    build,
     cf_command,
     client,
     code_file_among,
     ensure_login,
     problem_folder_of,
+    program,
     settings,
     target_of,
 )
@@ -158,9 +160,26 @@ def submit(args: tuple[str, ...], file_arg: str | None, language: str) -> None:
             raise CFError("Not submitted")
     c = client()
     ensure_login(c)
-    source = workspace.read_source(path)
+    source = _source_of(path, key)
     submission = c.submit(target, source, _language_chooser(key, path, language), filename=filename)
     _after_the_verdict(c, target, submission)
+
+
+def _source_of(path: Path, key: str) -> str:
+    """The code to send: the file's, or for a language Codeforces doesn't
+    have (TypeScript), what its build made (the JavaScript)."""
+    language = languages.LANGUAGES.get(key)
+    if language is None or not language.submits:
+        return workspace.read_source(path)  # NOTE: no toolchain needed to submit
+    built = program(path, key)
+    build(built)
+    if not built.setup.submits:
+        return workspace.read_source(path)
+    made = built.built_file(built.setup.submits)
+    if not made.is_file():
+        raise CFError(f"The build of {path.name} made no {made.name} to submit")
+    ui.dim(f"Submitting {made.name}, what {built.setup.tool} made of {path.name}")
+    return workspace.read_source(made)
 
 
 _ON_TEST_RE = re.compile(r"\bon test (\d+)")  # NOTE: not "on pretest": hidden in a contest

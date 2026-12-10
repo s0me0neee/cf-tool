@@ -44,6 +44,7 @@ OFFERED = {
     "18": "Go 1.22.2",
     "19": "JavaScript V8 4.8.0",
     "20": "Haskell GHC 8.10.1",
+    "21": "Node.js 15.8.0 (64bit)",
 }
 
 GCC14 = "g++-14 (Ubuntu 14.2.0-4ubuntu2) 14.2.0"
@@ -57,6 +58,7 @@ def machine(banners: dict[str, str], platform: str = "linux") -> Machine:
         version=lambda program, flag: banners[program],
         platform=platform,
         accepts=None,  # NOTE: the standard by the compiler's version: nothing is run
+        takes=None,  # NOTE: options not asked about: nothing is run
     )
 
 
@@ -131,6 +133,12 @@ def test_kotlin_rust_go():
     ]
     assert labels("rs", {"rustc": "rustc 1.82.0 (f6e511eec 2024-10-15)"}) == ["Rust 1.82 (rustc)"]
     assert labels("go", {"go": "go version go1.23.2 linux/amd64"}) == ["Go 1.23 (go)"]
+
+
+def test_javascript_and_typescript():
+    assert labels("js", {"node": "v22.11.0"}) == ["Node.js 22 (node)"]
+    assert labels("ts", {"tsc": "Version 5.6.3"}) == []  # NOTE: what it makes runs on node
+    assert labels("ts", {"tsc": "Version 5.6.3", "node": "v22.11.0"}) == ["TypeScript 5.6 (tsc)"]
 
 
 def test_apple_placeholders_are_left_alone(monkeypatch):
@@ -330,6 +338,29 @@ def test_kotlin_and_go_commands():
     assert (s.build, s.run) == (("go", "build", "-o", "{exe}", "{src}"), ("{exe}",))
 
 
+def test_javascript_and_typescript_commands():
+    s = setup("js", Settings(), offered=OFFERED, machine=machine({"node": "v22.11.0"}))
+    assert (s.build, s.run, s.submits) == (None, ("node", "{src}"), "")
+    found = machine({"tsc": "Version 7.0.2", "node": "v22.11.0"})
+    s = setup("ts", Settings(), offered=OFFERED, machine=found)
+    assert s.build == (
+        "tsc",
+        "--target",
+        "es2020",
+        "--module",
+        "commonjs",
+        "--outDir",
+        "{dir}",
+        "{src}",
+    )
+    assert s.run == ("node", "{dir}/{name}.js") and s.submits == "{dir}/{name}.js"
+    assert s.submit == ("21", "Node.js 15.8.0 (64bit)")  # NOTE: submitted as JavaScript
+    asked = []
+    found.takes = lambda program, option: asked.append((program, option)) or True
+    s = setup("ts", Settings(), offered=OFFERED, machine=found)
+    assert s.build[:2] == ("tsc", "--ignoreConfig") and asked == [("tsc", "--ignoreConfig")]
+
+
 def test_language_key():
     settings = settings_with('[hs]\nrun = "runghc {src}"\n[cc]\nrun = "./{name}"\n')
     assert languages.language_key("a.cxx") == "cpp" and languages.language_key(".py") == "py"
@@ -356,6 +387,8 @@ def test_language_key():
         ("rs", "Rust 1.89.0 (2024)", ["17", "16"]),
         ("go", "Go 1.22.2", ["18"]),
         ("c", "GNU GCC C11 5.1.0", ["1"]),
+        ("js", "Node.js 15.8.0 (64bit)", ["21"]),  # NOTE: never V8 by itself: no require there
+        ("ts", "Node.js 15.8.0 (64bit)", ["21"]),
     ],
 )
 def test_family_best_first(key, best, members):
@@ -373,6 +406,8 @@ def test_the_built_in_list_has_every_family():
         "kt": "Kotlin 1.9.21",
         "rs": "Rust 1.89.0 (2024)",
         "go": "Go 1.22.2",
+        "js": "Node.js 15.8.0 (64bit)",
+        "ts": "Node.js 15.8.0 (64bit)",
     }
 
 
@@ -391,6 +426,10 @@ def test_the_built_in_list_has_every_family():
         ("py", "python", "8"),
         ("py", "Ruby", None),
         ("hs", "", "20"),
+        ("js", "v8", "19"),  # NOTE: never picked by itself, but there when named
+        ("ts", "v8", "19"),
+        ("ts", "21", "21"),  # NOTE: an id of the family it is submitted as
+        ("ts", "18", None),  # NOTE: Go's: not JavaScript
     ],
 )
 def test_choose_submit(key, spec, chosen):

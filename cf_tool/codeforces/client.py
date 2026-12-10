@@ -33,6 +33,7 @@ CONTESTS_MAX_AGE = 1800  # seconds: the contest list rarely changes
 PROBLEMSET_MAX_AGE = 86400  # seconds: new problems come with new contests
 API_INTERVAL = 2.1  # seconds between API calls
 POLL_INTERVAL = 1.0  # seconds between looks at the verdicts
+SHOW_UP_WAIT = 30.0  # seconds a sent submission may take to appear among yours
 TOO_MANY_REQUESTS_WAIT = 300  # seconds clone waits when Codeforces asks it to slow down
 
 
@@ -207,6 +208,11 @@ class Client:
                 },
             )
         except Uncertain as e:
+            if before is None:
+                raise CFError(
+                    f"{e}, and your submissions couldn't be read before sending it: look at "
+                    f"{target.my_url(self.host)} before you submit it again"
+                ) from e
             ui.yellow(f"{e}: looking for the submission among yours...")
             if not self._arrived(target, before):
                 raise CFError(
@@ -220,7 +226,7 @@ class Client:
             message = pages.find_message(body)
             if message is None or "submitted successfully" not in message:
                 raise CFError(message or "Codeforces did not take the submission")
-        submission = self.watch(target, count=1, single=True)[0]
+        submission = self.watch(target, count=10, single=True, after=before)[0]
         self.session.handle = handle
         last = {"kind": target.kind, "contest": target.contest, "problem": target.problem}
         last.update(group=target.group, submission=str(submission.id))
@@ -262,10 +268,15 @@ class Client:
                 return Target(kind, contest, index.upper())
         return None
 
-    def _newest(self, target: Target) -> int:
-        """The id of your newest submission to the contest; 0 when there is none."""
+    def _newest(self, target: Target) -> int | None:
+        """The id of your newest submission to the contest; 0 when there is
+        none, None when your submissions couldn't be read."""
         try:
-            return pages.parse_submissions(self.gw.get_authed(target.my_url(self.host)), 1)[0].id
+            body = self.gw.get_authed(target.my_url(self.host))
+        except CFError:
+            return None  # NOTE: not 0: an older submission would pass for the new one
+        try:
+            return pages.parse_submissions(body, 1)[0].id
         except CFError:
             return 0
 
@@ -279,12 +290,27 @@ class Client:
         return newest.id > before and newest.problem_index() == target.problem.lower()
 
     def watch(
-        self, target: Target, count: int = 10, problem: str = "", single: bool = False
+        self,
+        target: Target,
+        count: int = 10,
+        problem: str = "",
+        single: bool = False,
+        after: int | None = None,
     ) -> list[pages.Submission]:
         """Look at your submissions to the contest about once a second until
-        every verdict is final; returns them. single shows the newest as a
-        panel (after submitting), otherwise a table of the latest ones."""
+        every verdict is final; returns them. single shows one as a panel
+        (after submitting): the first one newer than after (yours, not one
+        sent later from elsewhere), else the newest; otherwise a table of
+        the latest ones."""
         url = target.my_url(self.host)
+        shown_up = time.monotonic() + SHOW_UP_WAIT
+
+        def pick(submissions: list[pages.Submission]) -> list[pages.Submission]:
+            if not single:
+                return submissions
+            if after is None:
+                return submissions[:1]
+            return [sub for sub in submissions if sub.id > after][-1:]
 
         def render(submissions: list[pages.Submission]):
             if single:  # NOTE: unboxed for a pipe: CP Editor reads "status: ..." from it
@@ -296,10 +322,16 @@ class Client:
         with Live(console=ui.console, auto_refresh=False, transient=True) as live:
             while True:
                 started = time.monotonic()
-                submissions = pages.parse_submissions(self.gw.get_authed(url), count)
-                if all(sub.end for sub in submissions):
+                submissions = pick(pages.parse_submissions(self.gw.get_authed(url), count))
+                if submissions and all(sub.end for sub in submissions):
                     break
-                live.update(render(submissions), refresh=True)
+                if submissions:
+                    live.update(render(submissions), refresh=True)
+                elif started > shown_up:
+                    raise CFError(
+                        f"The submission doesn't show up among yours yet: cf status "
+                        f"{target.label} shows it"
+                    )
                 elapsed = time.monotonic() - started
                 if elapsed < POLL_INTERVAL:
                     time.sleep(POLL_INTERVAL - elapsed)

@@ -132,9 +132,7 @@ TARGET = Target("contest", "4", "A")
 @pytest.fixture
 def submitting(client, monkeypatch):
     client.gw.pages[f"{HOST}/contest/4/submit"] = SUBMIT_PAGE
-    monkeypatch.setattr(
-        client, "watch", lambda target, count, single=False: [pages.Submission(id=42)]
-    )
+    monkeypatch.setattr(client, "watch", lambda target, **kwargs: [pages.Submission(id=42)])
     return client
 
 
@@ -209,6 +207,45 @@ def test_a_lost_answer_is_looked_up_not_resent(submitting):
     with pytest.raises(CFError, match="didn't arrive"):
         submitting.submit(target, "x", lambda offered: ("54", offered["54"]))
     assert len(submitting.gw.posted) == 2
+
+
+def test_a_lost_answer_with_no_earlier_look_is_not_guessed(submitting):
+    """Without the newest submission from before the form, an older one to the
+    same problem would pass for the new one: say so instead."""
+    target = Target("contest", "2171", "B")
+    submitting.gw.pages[f"{HOST}/contest/2171/submit"] = SUBMIT_PAGE
+    submitting.gw.post_answer = Uncertain("No answer from Codeforces")
+    seen = iter([CFError("Cannot reach Codeforces"), MY_PAGE])
+
+    def my_page():
+        answer = next(seen)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    submitting.gw.pages[f"{HOST}/contest/2171/my"] = my_page
+    with pytest.raises(CFError, match="couldn't be read before sending it: look at"):
+        submitting.submit(target, "x", lambda offered: ("54", offered["54"]))
+    assert len(submitting.gw.posted) == 1
+
+
+def test_watching_a_sent_submission_follows_it_not_a_later_one(client, monkeypatch):
+    monkeypatch.setattr(client_module, "POLL_INTERVAL", 0)
+    target = Target("contest", "2171", "B")
+    client.gw.pages[f"{HOST}/contest/2171/my"] = MY_PAGE
+    # NOTE: 379163040 was the newest before; 379163092 is ours, 392264558 came after
+    (sub,) = client.watch(target, count=10, single=True, after=379163040)
+    assert sub.id == 379163092
+    (sub,) = client.watch(target, count=10, single=True)
+    assert sub.id == 392264558
+
+
+def test_a_sent_submission_that_never_shows_up(client, monkeypatch):
+    monkeypatch.setattr(client_module, "POLL_INTERVAL", 0)
+    monkeypatch.setattr(client_module, "SHOW_UP_WAIT", 0)
+    client.gw.pages[f"{HOST}/contest/2171/my"] = MY_PAGE
+    with pytest.raises(CFError, match="doesn't show up among yours yet"):
+        client.watch(Target("contest", "2171", "B"), single=True, after=392264558)
 
 
 # ┌──────────────────────────────────────────────────────────┐

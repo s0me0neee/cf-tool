@@ -20,7 +20,13 @@ from urllib.parse import urlparse
 
 from cf_tool.codeforces import pages
 from cf_tool.codeforces.http import CookieDict
-from cf_tool.errors import BrowserError, BrowserUnavailable, CFError, LoginRejected
+from cf_tool.errors import (
+    BrowserError,
+    BrowserUnavailable,
+    CFError,
+    LoginRejected,
+    NotLoggedInError,
+)
 
 T = TypeVar("T")
 
@@ -36,6 +42,10 @@ _JS_FORM_ERRORS = (
 _JS_TURNSTILE_TOKEN = (
     "const e = document.querySelector('[name=\"cf-turnstile-response\"]');"
     " return e ? e.value : '';"
+)
+# the submit form names its Turnstile field itself (data-response-field-name)
+_JS_SUBMIT_TOKEN = (
+    "const e = document.querySelector('[name=\"turnstileToken\"]');" " return e ? e.value : '';"
 )
 
 
@@ -82,6 +92,39 @@ def login(
         return _login_result(page, deadline)
 
     return _run(headless, proxy, action)
+
+
+def submit_token(
+    url: str, cookies: list[CookieDict], *, headless: bool, proxy: str = ""
+) -> tuple[str, BrowserSession]:
+    """Open the submit form at url as the session these cookies log in, and
+    pass its Turnstile check; returns the token the form wants and the
+    browser's session. The token answers this very page load: POST it next."""
+
+    def action(page) -> tuple[str, BrowserSession]:
+        deadline = time.monotonic() + TIMEOUT[headless]
+        page.run_cdp("Network.setCookies", cookies=[_cdp_cookie(c) for c in cookies])
+        _goto(page, url, deadline)
+        if not pages.find_handle(_html(page)):
+            # NOTE: another browser would get the same cookies and fail the same way
+            raise NotLoggedInError(
+                "The browser didn't take this session's login on the submit page: "
+                "log in again with cf login"
+            )
+        if not _wait(lambda: bool(_js(page, _JS_SUBMIT_TOKEN)), deadline):
+            raise CFError("the anti-bot check on the submit form was not passed in time")
+        return str(_js(page, _JS_SUBMIT_TOKEN)), _export(page)
+
+    return _run(headless, proxy, action)
+
+
+def _cdp_cookie(c: CookieDict) -> dict:
+    """A cookie record as CDP's Network.setCookies takes it."""
+    cookie = {"name": c["name"], "value": c.get("value") or "", "secure": bool(c.get("secure"))}
+    cookie.update({key: c[key] for key in ("domain", "path") if c.get(key)})
+    if c.get("expires"):
+        cookie["expires"] = c["expires"]
+    return cookie
 
 
 _CHROME_FILES = {

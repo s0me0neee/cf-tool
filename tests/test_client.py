@@ -40,6 +40,7 @@ class FakeGateway:
         self.post_answer = post
         self.posted: list[dict] = []
         self.fetched: list[str] = []
+        self.tokens_asked: list[str] = []
 
     def get(self, url, **kwargs):
         self.fetched.append(url)
@@ -50,6 +51,10 @@ class FakeGateway:
 
     def form_tokens(self):
         return "ftaa", "bfaa"
+
+    def submit_token(self, url):
+        self.tokens_asked.append(url)
+        return "turnstile-token"
 
     def post(self, url, data):
         self.posted.append(data)
@@ -152,6 +157,22 @@ def test_submit(submitting, capsys):
         "group": "",
         "submission": "42",
     }
+
+
+def test_a_form_without_a_check_is_posted_as_before(submitting):
+    submitting.submit(TARGET, "x", lambda offered: ("54", offered["54"]))
+    assert submitting.gw.tokens_asked == [] and "turnstileToken" not in submitting.gw.posted[0]
+
+
+def test_the_anti_bot_check_is_passed_before_posting(submitting):
+    page = SUBMIT_PAGE.replace(
+        "</form>", '<div class="cf-turnstile" data-sitekey="k"></div></form>'
+    )
+    submitting.gw.pages[f"{HOST}/contest/4/submit"] = page
+    submitting.submit(TARGET, "x", lambda offered: ("54", offered["54"]))
+    assert submitting.gw.tokens_asked == [f"{HOST}/contest/4/submit"]
+    assert len(submitting.gw.posted) == 1  # NOTE: still sent once
+    assert submitting.gw.posted[0]["turnstileToken"] == "turnstile-token"
 
 
 def test_the_form_list_is_kept(submitting):

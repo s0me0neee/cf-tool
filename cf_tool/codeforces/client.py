@@ -186,10 +186,13 @@ class Client:
         csrf = pages.find_csrf(body)
         ftaa, bfaa = self.gw.form_tokens()
         before = self._newest(target)  # NOTE: tells a lost answer's submission from older ones
+        # NOTE: fetched last: the token answers the latest load of the form
+        extra = {"turnstileToken": self.gw.submit_token(url)} if pages.has_turnstile(body) else {}
         try:
             body = self.gw.post(
                 f"{url}?csrf_token={csrf}",
                 data={
+                    **extra,
                     "csrf_token": csrf,
                     "ftaa": ftaa,
                     "bfaa": bfaa,

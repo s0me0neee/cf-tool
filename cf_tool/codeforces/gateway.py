@@ -33,6 +33,7 @@ from cf_tool.errors import (
     CFError,
     CloudflareChallengeError,
     LoginRejected,
+    NotLoggedInError,
 )
 
 T = TypeVar("T")
@@ -135,6 +136,20 @@ class Gateway:
             self._solve_count += 1
             return solved
 
+    def submit_token(self, url: str) -> str:
+        """The token for the Turnstile check on the submit form at url, from a
+        browser logged in with this session; its Cloudflare cookies are kept."""
+        with self._lock:
+            token, solved = self._in_browser(
+                "Codeforces' anti-bot check",
+                lambda headless: browser.submit_token(
+                    url, self.http.export_cookies(), headless=headless, proxy=self.proxy
+                ),
+            )
+            # NOTE: the login cookies stay this session's, as the token was made for it
+            self._adopt(solved, replace=False, only_cloudflare=True)
+            return token
+
     def _in_browser(self, what: str, run: Callable[[bool], T]) -> T:
         """run(headless=True), then once more in a fresh background browser,
         and only then run(headless=False) in a window."""
@@ -142,7 +157,7 @@ class Gateway:
             try:
                 with ui.status(f"{what}: working in a background browser..."):
                     return run(True)
-            except (LoginRejected, BrowserUnavailable):
+            except (LoginRejected, BrowserUnavailable, NotLoggedInError):
                 raise
             except CFError as e:
                 if attempt:

@@ -1,8 +1,9 @@
 """Exception types shared across cf-tool modules.
 
 The login tiers (gateway.py) escalate on CFError, but stop at once on
-LoginRejected (Codeforces said no — another tier would only repeat it) and on
-BrowserUnavailable (no Chrome — a window would fail the same way).
+LoginRejected (Codeforces said no — another tier would only repeat it), on
+BrowserUnavailable (no Chrome — a window would fail the same way) and on
+NotLoggedInError (the session's cookies don't log a browser in).
 """
 
 

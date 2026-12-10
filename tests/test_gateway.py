@@ -17,6 +17,7 @@ from cf_tool.errors import (
     CFError,
     CloudflareChallengeError,
     LoginRejected,
+    NotLoggedInError,
 )
 
 HOST = "https://codeforces.com"
@@ -259,6 +260,21 @@ def test_missing_chrome_never_tries_a_window(tmp_path, monkeypatch):
     with pytest.raises(BrowserUnavailable):
         gw.login()
     assert used == [("login", True)]
+
+
+def test_a_browser_the_login_cookies_dont_log_in_never_opens_a_window(tmp_path, monkeypatch):
+    used = []
+
+    def submit_token(url, cookies, *, headless, proxy=""):
+        used.append(headless)
+        raise NotLoggedInError("The browser didn't take this session's login")
+
+    monkeypatch.setattr(gateway.browser, "submit_token", submit_token)
+    gw = make_gateway(tmp_path, FakeTransport())
+
+    with pytest.raises(NotLoggedInError):
+        gw.submit_token(f"{HOST}/contest/4/submit")
+    assert used == [True]
 
 
 def test_turnstile_on_the_form_skips_the_http_post(tmp_path, monkeypatch):

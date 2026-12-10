@@ -13,7 +13,7 @@ import psutil
 import pytest
 
 from cf_tool.codeforces import browser
-from cf_tool.errors import BrowserUnavailable, CFError, LoginRejected
+from cf_tool.errors import BrowserUnavailable, CFError, LoginRejected, NotLoggedInError
 
 FIXTURES = Path(__file__).parent / "fixtures"
 PROBLEM = (FIXTURES / "problem_4a.html").read_text()
@@ -142,6 +142,91 @@ def test_launch_uses_the_chrome_it_found(monkeypatch):
     monkeypatch.setattr(DrissionPage, "ChromiumPage", lambda opts: launched.append(opts))
     browser._launch(headless=False, proxy="")
     assert launched[0].browser_path == found
+
+
+class SubmitPage(FakePage):
+    """The submit form in a browser: Turnstile fills its token after a while."""
+
+    def __init__(self, handle='var handle = "tourist";', token_after=2):
+        super().__init__([f"<script>{handle}</script><div class=cf-turnstile></div>"])
+        self.cdp = []
+        self.token_after = token_after
+
+    def run_cdp(self, method, **params):
+        self.cdp.append((method, params))
+
+    def run_js(self, script):
+        if "turnstileToken" in script:
+            self.token_after -= 1
+            return "tok" if self.token_after <= 0 else ""
+        return "Mozilla/5.0" if "userAgent" in script else None
+
+    def cookies(self, all_info=False):
+        return [{"name": "cf_clearance", "value": "new", "domain": ".codeforces.com"}]
+
+    def quit(self):
+        pass
+
+
+SESSION_COOKIES = [
+    {
+        "name": "JSESSIONID",
+        "value": "s",
+        "domain": "codeforces.com",
+        "path": "/",
+        "secure": False,
+        "expires": None,
+    },
+    {
+        "name": "X-User-Sha1",
+        "value": "",
+        "domain": ".codeforces.com",
+        "path": "/",
+        "secure": True,
+        "expires": 1900000000,
+    },
+]
+
+
+def test_submit_token_logs_the_browser_in_and_waits_for_the_token(monkeypatch):
+    page = SubmitPage()
+    monkeypatch.setattr(browser, "_launch", lambda headless, proxy: page)
+    url = "https://codeforces.com/contest/4/submit"
+    token, session = browser.submit_token(url, SESSION_COOKIES, headless=True)
+    assert token == "tok" and page.visited == [url]
+    assert session.cookies[0]["value"] == "new" and session.user_agent == "Mozilla/5.0"
+    ((method, params),) = page.cdp
+    assert method == "Network.setCookies"
+    assert params["cookies"] == [
+        {
+            "name": "JSESSIONID",
+            "value": "s",
+            "secure": False,
+            "domain": "codeforces.com",
+            "path": "/",
+        },
+        {
+            "name": "X-User-Sha1",
+            "value": "",
+            "secure": True,
+            "domain": ".codeforces.com",
+            "path": "/",
+            "expires": 1900000000,
+        },
+    ]
+
+
+def test_submit_token_refuses_a_logged_out_page(monkeypatch):
+    monkeypatch.setattr(browser, "_launch", lambda headless, proxy: SubmitPage(handle=""))
+    with pytest.raises(NotLoggedInError, match="didn't take this session's login"):
+        browser.submit_token("https://codeforces.com/contest/4/submit", [], headless=True)
+
+
+def test_submit_token_gives_up_in_time(monkeypatch):
+    monkeypatch.setattr(browser, "_launch", lambda headless, proxy: SubmitPage(token_after=10**9))
+    monkeypatch.setitem(browser.TIMEOUT, True, 0.05)
+    with pytest.raises(CFError, match="anti-bot check .* not passed in time"):
+        browser.submit_token("https://codeforces.com/contest/4/submit", [], headless=True)
 
 
 def test_driver_errors_become_browser_errors(monkeypatch):

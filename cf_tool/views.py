@@ -8,12 +8,14 @@ the caller's business. Every foreign string goes in as Text, never markup.
 from __future__ import annotations
 
 import operator
+import re
 from datetime import datetime, timezone
 from typing import Callable
 
 from rich import box
-from rich.console import Group, RenderableType
+from rich.console import Console, ConsoleOptions, Group, RenderableType, RenderResult
 from rich.panel import Panel
+from rich.segment import Segment
 from rich.table import Table
 from rich.text import Text
 
@@ -175,6 +177,23 @@ def _clip(lines: list[str], limit: int) -> Text:
     return text
 
 
+class Gutter:
+    """A renderable indented behind a │ bar, under the line it belongs to."""
+
+    BAR = "  │ "
+
+    def __init__(self, renderable: RenderableType):
+        self.renderable = renderable
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        bar = Segment(self.BAR, console.get_style(ui.MUTED))
+        inner = options.update(width=max(1, options.max_width - len(self.BAR)))
+        for line in console.render_lines(self.renderable, inner, pad=False):
+            yield bar
+            yield from line
+            yield Segment.line()
+
+
 def program_output(text: str, title: str = "Output") -> Group:
     """Text a program printed (or got), under a -----title----- heading; its
     first lines only."""
@@ -184,11 +203,22 @@ def program_output(text: str, title: str = "Output") -> Group:
     return Group(heading, _clip(text.rstrip("\n").split("\n"), INPUT_LINES))
 
 
+def program_stderr(text: str) -> Group:
+    """A program's error output under a ── stderr ── heading; its last lines only
+    (a crash's message comes at the end)."""
+    lines = text.rstrip("\n").split("\n")
+    body = Text()
+    if len(lines) > INPUT_LINES:
+        body.append(f"… {len(lines) - INPUT_LINES} earlier lines\n", style=ui.MUTED)
+    body.append("\n".join(lines[-INPUT_LINES:]))
+    return Group(Text("── stderr ──", style=ui.ACCENT), body)
+
+
 def _diff_rows(
     rows: list[int], out_lines: list[str], ans_lines: list[str], same: LinesAlike = operator.eq
 ) -> Table:
     """Output and answer side by side for these line indexes, differences marked."""
-    diff = Table(box=box.SIMPLE_HEAD, header_style=HEADER, pad_edge=False)
+    diff = Table(box=box.SIMPLE_HEAD, header_style=HEADER, pad_edge=False, show_edge=False)
     diff.add_column("#", justify="right", style=ui.MUTED)
     diff.add_column("output")
     diff.add_column("answer")
@@ -201,15 +231,30 @@ def _diff_rows(
             (
                 Text("(missing)", style=ui.MUTED)
                 if out is None
-                else Text(out, style="" if alike else ui.ERROR)
+                else Text(out) if alike else _marked(out, ans, ui.ERROR, same)
             ),
             (
                 Text("(missing)", style=ui.MUTED)
                 if ans is None
-                else Text(ans, style="" if alike else ui.SUCCESS)
+                else Text(ans) if alike else _marked(ans, out, ui.SUCCESS, same)
             ),
         )
     return diff
+
+
+def _marked(line: str, other: str | None, style: str, same: LinesAlike) -> Text:
+    """A differing line in style, its words unlike other's (by position) highlighted."""
+    theirs = (other or "").split()
+    text = Text()
+    words = 0
+    for part in re.split(r"(\s+)", line):
+        if not part or part.isspace():
+            text.append(part, style=style)
+            continue
+        differs = words >= len(theirs) or not same(part, theirs[words])
+        text.append(part, style=f"bold reverse {style}" if differs else style)
+        words += 1
+    return text
 
 
 def _failing_case(

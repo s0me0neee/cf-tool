@@ -27,6 +27,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Sequence
 
+from rich.text import Text
+
 from cf_tool import paths, process, ui, views
 from cf_tool.build import Program
 from cf_tool.errors import CFError
@@ -178,7 +180,8 @@ def _usage(result: process.Result, info: ProblemInfo | None) -> list[tuple[str, 
     over_memory = memory_limit is not None and result.memory > memory_limit * 1024 * 1024
     parts = [("  ", ""), (f"{result.cpu:.3f}s", "yellow" if over_time else "dim")]
     if result.memory:
-        parts += [("  ", ""), (format_memory(result.memory), "yellow" if over_memory else "dim")]
+        memory = format_memory(result.memory).rjust(8)  # NOTE: lines up across tests
+        parts += [("  ", ""), (memory, "yellow" if over_memory else "dim")]
     if over_time:
         parts.append((f"  over the {time_limit:g}s limit", "yellow"))
     if over_memory:
@@ -186,18 +189,33 @@ def _usage(result: process.Result, info: ProblemInfo | None) -> list[tuple[str, 
     return parts
 
 
-def _verdict(mark: str, style: str, test: Test, *rest: tuple[str, str]) -> None:
-    ui.line((f"{mark} ", style), (test.name, "bold"), *rest)
+def _verdict(width: int, mark: str, style: str, test: Test, *rest: tuple[str, str]) -> None:
+    """A test's verdict line; width: the longest test name, so columns line up."""
+    ui.line((f"{mark} ", style), (test.name.ljust(width), "bold"), *rest)
+
+
+def _detail(renderable) -> None:
+    """Something about the test just above, behind a │ bar under its verdict."""
+    ui.console.print(views.Gutter(renderable))
+
+
+def _detail_line(label: str, message: str) -> None:
+    _detail(Text.assemble((label, ui.ERROR), message))
+
+
+def _show_stderr(result: process.Result) -> None:
+    """What a program wrote to stderr, if anything (debug prints, a crash's message)."""
+    message = result.stderr.decode(errors="replace")
+    if message.strip():
+        _detail(views.program_stderr(message))
 
 
 def _show_failure(result: process.Result) -> None:
-    """What a program printed before it failed: its output, and its last error line."""
+    """What a program printed before it failed: its output and its stderr."""
     output = result.stdout.decode(errors="replace")
     if output.strip():
-        ui.console.print(views.program_output(output))
-    message = result.stderr.decode(errors="replace").strip()
-    if message:
-        ui.line(("stderr: ", "red"), (message.splitlines()[-1], ""))
+        _detail(views.program_output(output))
+    _show_stderr(result)
 
 
 # ┌──────────────────────────────────────────────────────────┐
@@ -212,6 +230,7 @@ def run_test(
     info: ProblemInfo | None = None,
     check: Check = Check(),
     accept: bool = False,
+    width: int = 0,
 ) -> bool | str | None:
     """Run one test and print its verdict; returns whether it passed, None
     when it has no answer to pass, DIFFERS when it may well be right:
@@ -226,24 +245,40 @@ def run_test(
     timeout = timeout_for(info.time_limit if info else None)
     result = program.run(stdin=test.input, timeout=timeout)
     if result.status == process.TIMEOUT:
-        _verdict("✗", "red", test, ("  time limit exceeded", "red"), (f" ({result.reason()})", ""))
+        _verdict(
+            width, "✗", "red", test, ("  time limit exceeded", "red"), (f" ({result.reason()})", "")
+        )
+        _show_stderr(result)
         return False
     if result.status == process.OUTPUT:
         _verdict(
-            "✗", "red", test, ("  output limit exceeded", "red"), (f" ({result.reason()})", "")
+            width,
+            "✗",
+            "red",
+            test,
+            ("  output limit exceeded", "red"),
+            (f" ({result.reason()})", ""),
         )
+        _show_stderr(result)
         return False
     usage = _usage(result, info)
     if not result.ok:
         _verdict(
-            "✗", "red", test, *usage, ("  runtime error", "red"), (f" ({result.reason()})", "")
+            width,
+            "✗",
+            "red",
+            test,
+            *usage,
+            ("  runtime error", "red"),
+            (f" ({result.reason()})", ""),
         )
         _show_failure(result)
         return False
     output = result.stdout.decode(errors="replace")
     if test.answer is None:
-        _verdict("•", "cyan", test, *usage, ("  no answer to compare with", "dim"))
-        ui.console.print(views.program_output(output))
+        _verdict(width, "•", "cyan", test, *usage, ("  no answer to compare with", "dim"))
+        _detail(views.program_output(output))
+        _show_stderr(result)
         if accept:
             answer = test.input.with_suffix(".ans")
             if test.input.name.startswith("in") and test.input.suffix == ".txt":
@@ -258,22 +293,26 @@ def run_test(
         passed, said = same_output(output, answer_text, check), ""
     if passed:
         note = [(f"  {said.splitlines()[0]}", "dim")] if said else []
-        _verdict("✓", "green", test, *usage, *note)
+        _verdict(width, "✓", "green", test, *usage, *note)
+        _show_stderr(result)
         return True
     differs = check.any_answer and check.checker is None
     if differs:
-        _verdict("?", "yellow", test, *usage, ("  differs from the sample's answer", "yellow"))
+        _verdict(
+            width, "?", "yellow", test, *usage, ("  differs from the sample's answer", "yellow")
+        )
     else:
-        _verdict("✗", "red", test, *usage, ("  wrong answer", "red"))
+        _verdict(width, "✗", "red", test, *usage, ("  wrong answer", "red"))
     if said:
-        ui.line(("checker: ", "red"), (said, ""))
+        _detail_line("checker: ", said)
+    _show_stderr(result)
     sample_input = test.input.read_text(encoding="utf-8", errors="replace")
     cases = info.sample_cases(test.name) if info else None
     if check.strict or check.checker is not None:
         out_lines, ans_lines = trimmed(output).splitlines(), trimmed(answer_text).splitlines()
     else:
         out_lines, ans_lines = output.strip().splitlines(), answer_text.strip().splitlines()
-    ui.console.print(
+    _detail(
         views.failed_sample(
             sample_input,
             out_lines,
@@ -291,7 +330,12 @@ INTERACTOR_VERDICTS = {1: "wrong answer", 2: "presentation error", 3: "the inter
 
 
 def run_interactive(
-    program: Program, interactor: Program, test: Test, *, info: ProblemInfo | None = None
+    program: Program,
+    interactor: Program,
+    test: Test,
+    *,
+    info: ProblemInfo | None = None,
+    width: int = 0,
 ) -> bool:
     """Run one test of an interactive problem against the interactor and
     print the verdict; returns whether it passed. The interactor gets the
@@ -318,29 +362,45 @@ def run_interactive(
     usage = _usage(solution, info)
     if judge.status == process.TIMEOUT and solution.status == process.TIMEOUT:
         _verdict(
-            "✗", "red", test, ("  time limit exceeded", "red"), (f" ({solution.reason()})", "")
+            width,
+            "✗",
+            "red",
+            test,
+            ("  time limit exceeded", "red"),
+            (f" ({solution.reason()})", ""),
         )
+        _show_stderr(solution)
         return False
     if judge.status == process.TIMEOUT:
-        _verdict("✗", "red", test, *usage, ("  the interactor waited for more", "red"))
+        _verdict(width, "✗", "red", test, *usage, ("  the interactor waited for more", "red"))
+        _show_stderr(solution)
         return False
     if not judge.ok:  # NOTE: its verdict comes first: it may be why the solution failed
         verdict = INTERACTOR_VERDICTS.get(judge.code or 0, f"the interactor's {judge.reason()}")
-        _verdict("✗", "red", test, *usage, (f"  {verdict}", "red"))
+        _verdict(width, "✗", "red", test, *usage, (f"  {verdict}", "red"))
         if said:
-            ui.line(("interactor: ", "red"), (said, ""))
+            _detail_line("interactor: ", said)
+        _show_stderr(solution)
         return False
     if solution.status == process.TIMEOUT:
-        _verdict("✗", "red", test, ("  didn't end after the interactor finished", "red"))
+        _verdict(width, "✗", "red", test, ("  didn't end after the interactor finished", "red"))
+        _show_stderr(solution)
         return False
     if not solution.ok:
         _verdict(
-            "✗", "red", test, *usage, ("  runtime error", "red"), (f" ({solution.reason()})", "")
+            width,
+            "✗",
+            "red",
+            test,
+            *usage,
+            ("  runtime error", "red"),
+            (f" ({solution.reason()})", ""),
         )
         _show_failure(solution)
         return False
     note = [(f"  {said.splitlines()[0]}", "dim")] if said else []
-    _verdict("✓", "green", test, *usage, *note)
+    _verdict(width, "✓", "green", test, *usage, *note)
+    _show_stderr(solution)
     return True
 
 
@@ -366,12 +426,17 @@ def run_tests(
     summary = Summary([], [], [])
     if check.describe():
         ui.line((check.describe(), "dim"))
+    width = max((len(t.name) for t in tests), default=0)
     for test in tests:
         try:
             if interactor is not None:
-                verdict: bool | str | None = run_interactive(program, interactor, test, info=info)
+                verdict: bool | str | None = run_interactive(
+                    program, interactor, test, info=info, width=width
+                )
             else:
-                verdict = run_test(program, test, info=info, check=check, accept=accept)
+                verdict = run_test(
+                    program, test, info=info, check=check, accept=accept, width=width
+                )
         except CFError as e:
             ui.red(f"{test.name}: {e}")
             verdict = False
@@ -388,17 +453,29 @@ def run_tests(
             text = f"{len(summary.passed)} of {judged} passed"
         else:
             text = f"All {judged} passed"
+        parts = [(text, "bold")]
+        if summary.failed:
+            parts.append((f" · failed: {_names(summary.failed)}", "red"))
         if summary.differs:
             # NOTE: not wrong for sure: any right answer is accepted
-            text += f", {len(summary.differs)} differ from the samples' answers (check them)"
+            parts.append(
+                (f" · differ from the samples (check them): {_names(summary.differs)}", "yellow")
+            )
         if summary.ran:
-            text += f", {len(summary.ran)} without an answer"
+            parts.append((f" · no answer: {_names(summary.ran)}", "dim"))
         if summary.failed:
             mark = ("✗ ", "red bold")
         else:
             mark = ("? ", "yellow bold") if summary.differs else ("✓ ", "green bold")
-        ui.line(mark, (text, "bold"))
+        ui.console.print()
+        ui.line(mark, *parts)
     return summary
+
+
+def _names(tests: list[str], shown: int = 10) -> str:
+    """Test names for the summary: the first few, then how many more."""
+    more = f" and {len(tests) - shown} more" if len(tests) > shown else ""
+    return " ".join(tests[:shown]) + more
 
 
 # ┌──────────────────────────────────────────────────────────┐

@@ -87,3 +87,18 @@ def test_submission_lines_for_a_pipe():
     text = render(views.submission_panel(sub, boxed=False))
     assert "status: Accepted" in text and "│" not in text  # NOTE: what CP Editor looks for
     assert "│" in render(views.submission_panel(sub))
+
+
+def _highlighted(text) -> list[str]:
+    return [text.plain[s.start : s.end] for s in text.spans if "reverse" in str(s.style)]
+
+
+def test_only_the_differing_words_are_highlighted():
+    marked = views._marked("1 2  3 4 5", "1 2 3 5 5", "red", lambda a, b: a == b)
+    assert marked.plain == "1 2  3 4 5" and _highlighted(marked) == ["4"]
+
+
+def test_extra_words_are_highlighted_and_the_rule_decides_alike():
+    same_case = lambda a, b: a.lower() == b.lower()  # noqa: E731
+    marked = views._marked("YES no 7", "yes NO", "green", same_case)
+    assert _highlighted(marked) == ["7"]

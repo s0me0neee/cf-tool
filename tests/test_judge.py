@@ -98,7 +98,27 @@ def test_passed_and_failed(tmp_path, capsys):
     assert (summary.passed, summary.failed) == (["1"], ["2"])
     out = capsys.readouterr().out
     assert "✓ 1" in out and "✗ 2" in out and "wrong answer" in out
-    assert "1 of 2 passed" in out
+    assert "1 of 2 passed · failed: 2" in out
+
+
+def test_the_summary_names_at_most_ten_tests():
+    assert judge._names([str(i) for i in range(1, 13)]) == "1 2 3 4 5 6 7 8 9 10 and 2 more"
+
+
+def test_details_sit_under_their_verdict_and_columns_line_up(tmp_path, capsys):
+    program = python(tmp_path, "import sys\nprint('dbg', file=sys.stderr)\nprint(int(input()) * 2)")
+    samples(tmp_path, ("2\n", "4\n"), ("3\n", "7\n"))
+    add_test(tmp_path, "1\n", "2\n", name="long-name")
+    run_tests(program, tests_of(tmp_path))
+    lines = capsys.readouterr().out.splitlines()
+    verdicts = [line for line in lines if line[:2] in ("✓ ", "✗ ") and "passed" not in line]
+    assert len(verdicts) == 3
+    assert len({line.index("s ") for line in verdicts}) == 1  # NOTE: times end in one column
+    wrong = next(i for i, line in enumerate(lines) if "wrong answer" in line)
+    following = lines[wrong + 1 :]
+    details = following[: next(i for i, line in enumerate(following) if not line.startswith("  │"))]
+    assert len(details) >= 4 and all(line.startswith("  │ ") for line in details)
+    assert lines[-2] == "" and "failed: 2" in lines[-1]
 
 
 def test_all_passed(tmp_path, capsys):
@@ -112,6 +132,43 @@ def test_a_crash_shows_what_it_printed(tmp_path, capsys):
     run_tests(program, samples(tmp_path, ("\n", "x\n")))
     out = capsys.readouterr().out
     assert "runtime error" in out and "exit status 3" in out and "partial" in out
+
+
+def test_stderr_is_shown_for_passed_and_failed_tests(tmp_path, capsys):
+    program = python(
+        tmp_path,
+        """\
+        import sys
+        n = int(input())
+        print("dbg n =", n, file=sys.stderr)
+        print(n * 2)
+        """,
+    )
+    run_tests(program, samples(tmp_path, ("2\n", "4\n"), ("3\n", "7\n")))
+    out = capsys.readouterr().out
+    assert out.count("── stderr ──") == 2 and "dbg n = 2" in out and "dbg n = 3" in out
+
+
+def test_no_stderr_no_panel(tmp_path, capsys):
+    run_tests(python(tmp_path, "print(int(input()) * 2)"), samples(tmp_path, ("2\n", "4\n")))
+    assert "stderr" not in capsys.readouterr().out
+
+
+def test_a_crash_shows_its_whole_stderr(tmp_path, capsys):
+    program = python(tmp_path, "import sys\nprint('dbg first', file=sys.stderr)\n1 / 0")
+    run_tests(program, samples(tmp_path, ("\n", "x\n")))
+    out = capsys.readouterr().out
+    assert "dbg first" in out and "ZeroDivisionError" in out
+
+
+def test_long_stderr_keeps_its_end(tmp_path, capsys):
+    program = python(
+        tmp_path,
+        "import sys\nfor i in range(100): print('line', i, file=sys.stderr)\nprint(1)",
+    )
+    run_tests(program, samples(tmp_path, ("\n", "1\n")))
+    out = capsys.readouterr().out
+    assert "line 99" in out and "line 0\n" not in out and "70 earlier lines" in out
 
 
 def test_a_hung_solution_is_stopped(tmp_path, capsys, monkeypatch):
@@ -159,7 +216,7 @@ def test_another_answer_where_any_is_accepted_only_differs(tmp_path, capsys):
     out = capsys.readouterr().out
     assert summary.differs == ["1"] and summary.failed == []
     assert "? 1" in out and "differs from the sample's answer" in out and "wrong answer" not in out
-    assert "0 of 1 passed, 1 differ from the samples' answers (check them)" in out
+    assert "0 of 1 passed · differ from the samples (check them): 1" in out
     summary = run_tests(program, tests, info=info, check=check_for(info, exact=True))
     assert summary.failed == ["1"]  # NOTE: --exact: the statement's rules don't apply
 
@@ -193,7 +250,7 @@ def test_tests_without_an_answer(tmp_path, capsys):
     summary = run_tests(program, tests_of(tmp_path))
     out = capsys.readouterr().out
     assert summary.ran == ["2"] and "42" in out
-    assert "All 1 passed, 1 without an answer" in out
+    assert "All 1 passed · no answer: 2" in out
     run_tests(program, tests_of(tmp_path), accept=True)
     assert "Kept the output as the answer: 2.ans" in capsys.readouterr().out
     assert (tmp_path / "tests" / "2.ans").read_text() == "42\n"

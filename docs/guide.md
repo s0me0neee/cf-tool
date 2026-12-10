@@ -47,6 +47,8 @@ accepts any right answer ("print any of them"), an output unlike the sample's is
   the input and the answer. A test without an `.ans` file is just run, and its output shown;
   `--accept` keeps that output as its answer.
 - `cf test -w` tests again each time you save the code or a test.
+- What your code writes to stderr (debug prints, a crash's message) is shown under each
+  test's verdict, its last 30 lines; Codeforces ignores stderr, so it never fails a test.
 - A test that runs a few times past the time limit is stopped; a run over the time or
   memory limit is flagged.
 - `-e 1e-9` and `-i` accept an error or any letter case yourself, `--strict` compares

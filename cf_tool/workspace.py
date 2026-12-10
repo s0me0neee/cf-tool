@@ -743,19 +743,22 @@ _PROBLEM_RE = re.compile(rf"({_PROBLEM_ANY})(?:{_TAIL})?", re.IGNORECASE)
 def named_target(name: str, cwd: Path) -> tuple[str, str]:
     """(contest, problem) that a code file's name or folders spell out, ""
     for what they don't: 2050A.cpp, 2050/A.cpp, 2050/a/main.cpp -> ("2050",
-    "A"); A.cpp -> ("", "A"); demo.cpp -> ("", "")."""
+    "A"); A.cpp -> ("", "A"); demo.cpp -> ("", ""). The file's own letter
+    beats its folder's: 2050/a/b.cpp -> ("2050", "B")."""
     path = Path(os.path.normpath(cwd / name))  # NOTE: ../A.cpp: the real folder's name
     stem, parent, grand = path.stem, path.parent.name, path.parent.parent.name
-    for text in (stem, parent):
-        if match := _NAMED_RE.fullmatch(text):
-            return match.group(1), match.group(2).upper()
-    for contest_text, problem_text in ((parent, stem), (grand, parent)):
-        contest, problem = _CONTEST_RE.fullmatch(contest_text), _PROBLEM_RE.fullmatch(problem_text)
-        if contest and problem:
-            return contest.group(1), problem.group(1).upper()
-    if match := _PROBLEM_RE.fullmatch(stem):
-        return "", match.group(1).upper()
-    return "", ""
+    if match := _NAMED_RE.fullmatch(stem):
+        return match.group(1), match.group(2).upper()
+    own = _PROBLEM_RE.fullmatch(stem)
+    letter = own.group(1).upper() if own else ""
+    if match := _NAMED_RE.fullmatch(parent):
+        return match.group(1), letter or match.group(2).upper()
+    if own and (contest := _CONTEST_RE.fullmatch(parent)):
+        return contest.group(1), letter
+    contest, problem = _CONTEST_RE.fullmatch(grand), _PROBLEM_RE.fullmatch(parent)
+    if contest and problem:
+        return contest.group(1), letter or problem.group(1).upper()
+    return "", letter
 
 
 def read_source(filename: str | Path) -> str:

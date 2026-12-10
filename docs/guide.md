@@ -31,7 +31,8 @@ contest's folder, a problem's letter is enough: `cf test b`, `cf submit b`.
 
 When several code files could be meant, `cf test` and `cf submit` show a menu: this
 problem's files first, the most recently edited first. A file named for another problem
-asks for a yes before it is submitted. Helpers are never in the way: files whose names
+asks for a yes before it is submitted, even in that problem's folder (`b.cpp` in `2050/a/`).
+Helpers are never in the way: files whose names
 start with `gen`, `brute`, `check` or `interactor` (`gen2.py`, `brute_c.cpp`, `checker.cpp`).
 
 ## Testing

@@ -475,6 +475,17 @@ def test_submit_in_a_problem_folder_made_by_get(fake_submit, monkeypatch):
     assert fake_submit["submitted"][-1][1:] == ("2050A", "70")
 
 
+def test_submit_asks_before_sending_another_problems_file_from_a_folder(fake_submit, monkeypatch):
+    folder = fake_submit["dir"] / "2050" / "a"
+    workspace.save_info(folder, ProblemInfo(url=f"{HOST}/contest/2050/problem/A"))
+    make_code(folder, "b.py")
+    monkeypatch.chdir(folder)
+    result = run("submit")
+    assert result.exit_code == 1 and "Not submitted" in result.output
+    assert fake_submit["questions"] == [("b.py looks like 2050B. Submit it to 2050A?", False)]
+    assert fake_submit["submitted"] == []
+
+
 def test_submit_reads_the_target_off_the_name_after_a_yes(fake_submit):
     (fake_submit["dir"] / "546D.py").write_text("print(1)\n")
     result = run("submit")

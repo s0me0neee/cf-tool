@@ -474,6 +474,10 @@ def test_edited():
         (p("546D", "sol.cpp"), ("546", "D")),
         ("D.cpp", ("", "D")),
         ("demo.cpp", ("", "")),
+        # NOTE: the file's own letter wins: B's code in A's folder must not go to A unasked
+        (p("546", "a", "b.cpp"), ("546", "B")),
+        (p("546a", "b.cpp"), ("546", "B")),
+        (p("546", "a", "main.cpp"), ("546", "A")),
     ],
 )
 def test_named_target(tmp_path, name, expected):

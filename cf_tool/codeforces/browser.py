@@ -178,6 +178,8 @@ def _launch(headless: bool, proxy: str):
 
     def options(user_agent: str = ""):
         opts = ChromiumOptions()
+        if chrome := find_chrome():
+            opts.set_browser_path(chrome)  # else DrissionPage runs "chrome", absent on macOS
         opts.auto_port()  # private temporary profile, free debugging port
         for arg in (
             "--no-first-run",

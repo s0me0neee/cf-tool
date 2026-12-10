@@ -132,6 +132,18 @@ def test_launch_failure_is_browser_unavailable(monkeypatch):
         browser._launch(headless=True, proxy="")
 
 
+def test_launch_uses_the_chrome_it_found(monkeypatch):
+    # macOS has no "chrome" command, DrissionPage's default
+    import DrissionPage
+
+    found = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    launched = []
+    monkeypatch.setattr(browser, "find_chrome", lambda: found)
+    monkeypatch.setattr(DrissionPage, "ChromiumPage", lambda opts: launched.append(opts))
+    browser._launch(headless=False, proxy="")
+    assert launched[0].browser_path == found
+
+
 def test_driver_errors_become_browser_errors(monkeypatch):
     class Page:
         def quit(self):
